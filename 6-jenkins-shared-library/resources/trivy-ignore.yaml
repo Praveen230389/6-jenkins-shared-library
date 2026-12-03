@@ -1,0 +1,9 @@
+# Sample Trivy Ignore Policy Resource (6-jenkins-shared-library/resources/trivy-ignore.yaml)
+# Only add temporary documented CVE exceptions with an expiry date after security review.
+vulnerabilities:
+  - id: CVE-2024-00000-EXAMPLE
+    expired_at: 2027-01-01
+    statement: "Example placeholder — replace only with security-approved temporary exceptions."
+misconfigurations:
+  - id: AVD-AWS-0104
+    statement: "Cluster SG egress requires 443 to AWS ECR/STS endpoints."
