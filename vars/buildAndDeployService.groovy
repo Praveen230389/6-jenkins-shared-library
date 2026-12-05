@@ -5,7 +5,7 @@ def call(Map config = [:]) {
   def awsRegion       = config.get('awsRegion', 'ap-south-1')
   def testCommand     = config.get('testCommand', 'echo "No unit tests"')
   def sonarProjectKey = config.get('sonarProjectKey', "ecommerce-${serviceName}")
-  def gitopsRepoUrl   = config.get('gitopsRepoUrl', 'github.com/your-org/5-gitops-infra-and-helm.git')
+  def gitopsRepoUrl   = config.get('gitopsRepoUrl', 'github.com/Praveen230389/5-gitops-infra-and-helm.git')
 
   pipeline {
     agent any
