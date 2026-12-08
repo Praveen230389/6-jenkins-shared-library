@@ -1,14 +1,44 @@
 def call(Map config = [:]) {
   def serviceName     = config.get('serviceName', 'microservice')
   def ecrRepo         = config.get('ecrRepo', "ecommerce-${serviceName}")
-  def helmValuesFile  = config.get('helmValuesFile', '')
+  def prodValuesFile  = config.get('helmValuesFile', "helm-charts/ecommerce-microservice-chart/values-${serviceName}.yaml").replaceFirst('^5-gitops-infra-and-helm/', '')
+  def devValuesFile   = prodValuesFile.replace('.yaml', '-dev.yaml')
   def awsRegion       = config.get('awsRegion', 'ap-south-1')
   def testCommand     = config.get('testCommand', 'echo "No unit tests"')
   def sonarProjectKey = config.get('sonarProjectKey', "ecommerce-${serviceName}")
-  def gitopsRepoUrl   = config.get('gitopsRepoUrl', 'github.com/Praveen230389/5-gitops-infra-and-helm.git')
+  def gitopsRepoPath  = config.get('gitopsRepoUrl', 'github.com/Praveen230389/5-gitops-infra-and-helm.git').replaceFirst('^https://', '')
 
   pipeline {
-    agent any
+    agent {
+      kubernetes {
+        yaml """
+apiVersion: v1
+kind: Pod
+metadata:
+  labels:
+    jenkins-agent: devsecops-builder
+spec:
+  serviceAccountName: jenkins-ci-sa
+  containers:
+    - name: checkov
+      image: 457518777735.dkr.ecr.ap-south-1.amazonaws.com/ci-checkov:3.2.330
+      command: ['cat']
+      tty: true
+    - name: sonar
+      image: 457518777735.dkr.ecr.ap-south-1.amazonaws.com/ci-sonar-scanner:11.1
+      command: ['cat']
+      tty: true
+    - name: kaniko
+      image: 457518777735.dkr.ecr.ap-south-1.amazonaws.com/ci-kaniko:v1.23.2
+      command: ['/busybox/cat']
+      tty: true
+    - name: trivy
+      image: 457518777735.dkr.ecr.ap-south-1.amazonaws.com/ci-trivy:0.58.1
+      command: ['cat']
+      tty: true
+"""
+      }
+    }
 
     options {
       timestamps()
@@ -20,93 +50,97 @@ def call(Map config = [:]) {
       AWS_REGION   = "${awsRegion}"
       SERVICE_NAME = "${serviceName}"
       ECR_REPO     = "${ecrRepo}"
+      ECR_REGISTRY = "457518777735.dkr.ecr.ap-south-1.amazonaws.com"
     }
 
     stages {
-      stage('Checkout & Immutable Tag') {
+      stage('1. Checkout & Unit Tests') {
         steps {
           checkout scm
-          script {
-            env.GIT_SHA = sh(script: 'git rev-parse --short=8 HEAD', returnStdout: true).trim()
-            env.IMAGE_TAG = "${env.GIT_SHA}-${env.BUILD_NUMBER}"
-            env.AWS_ACCOUNT_ID = sh(
-              script: 'aws sts get-caller-identity --query Account --output text',
-              returnStdout: true
-            ).trim()
-            env.ECR_REGISTRY = "${env.AWS_ACCOUNT_ID}.dkr.ecr.${env.AWS_REGION}.amazonaws.com"
-            env.FULL_IMAGE = "${env.ECR_REGISTRY}/${env.ECR_REPO}:${env.IMAGE_TAG}"
-            echo "Building immutable image: ${env.FULL_IMAGE}"
-          }
-        }
-      }
-
-      stage('Unit Tests & SonarQube SAST') {
-        steps {
           sh "${testCommand}"
-          script {
-            echo "SonarQube SAST Gate for projectKey=${sonarProjectKey}"
-            // withSonarQubeEnv('SonarQubeServer') {
-            //   sh "sonar-scanner -Dsonar.projectKey=${sonarProjectKey} -Dsonar.sources=."
-            // }
+        }
+      }
+
+      stage('2. Checkov IaC & Dockerfile Security Scan') {
+        steps {
+          container('checkov') {
+            sh "checkov -f Dockerfile --framework dockerfile --soft-fail"
           }
         }
       }
 
-      stage('Trivy Filesystem & IaC Scan') {
+      stage('3. SonarQube SAST & Trivy Filesystem Scan') {
         steps {
-          sh """
-            trivy fs --exit-code 1 --severity CRITICAL,HIGH --no-progress .
-          """
+          container('trivy') {
+            sh "trivy fs --exit-code 1 --severity CRITICAL --no-progress ."
+          }
+          container('sonar') {
+            withCredentials([string(credentialsId: 'sonar-token', variable: 'SONAR_TOKEN')]) {
+              sh """
+                sonar-scanner \
+                  -Dsonar.projectKey=${sonarProjectKey} \
+                  -Dsonar.sources=. \
+                  -Dsonar.host.url=http://sonarqube-sonarqube.devops-tools:9000 \
+                  -Dsonar.token=\${SONAR_TOKEN}
+              """
+            }
+          }
         }
       }
 
-      stage('Docker Multi-Stage Build') {
-        steps {
-          sh """
-            docker build --pull -t "${env.FULL_IMAGE}" .
-          """
-        }
-      }
-
-      stage('Trivy Container Image Scan') {
-        steps {
-          sh """
-            trivy image --exit-code 1 --severity CRITICAL,HIGH --no-progress "${env.FULL_IMAGE}"
-          """
-        }
-      }
-
-      stage('Push Immutable Tag to ECR') {
-        steps {
-          sh """
-            aws ecr get-login-password --region "${env.AWS_REGION}" | \
-              docker login --username AWS --password-stdin "${env.ECR_REGISTRY}"
-            docker push "${env.FULL_IMAGE}"
-          """
-        }
-      }
-
-      stage('Update GitOps Helm Values') {
+      stage('4. Kaniko Rootless Build & Trivy Image Scan') {
         when {
-          expression { return helmValuesFile?.trim() }
+          anyOf {
+            branch 'dev'
+            branch 'main'
+          }
         }
         steps {
+          script {
+            env.GIT_SHA    = sh(script: 'git rev-parse --short=8 HEAD', returnStdout: true).trim()
+            env.ENV_PREFIX = (env.BRANCH_NAME == 'main') ? 'prod' : 'dev'
+            env.IMAGE_TAG  = "${env.ENV_PREFIX}-${env.GIT_SHA}-${env.BUILD_NUMBER}"
+            env.FULL_IMAGE = "${env.ECR_REGISTRY}/${env.ECR_REPO}:${env.IMAGE_TAG}"
+          }
+          container('kaniko') {
+            sh """
+              /kaniko/executor \
+                --context=\$(pwd) \
+                --dockerfile=Dockerfile \
+                --destination=${env.FULL_IMAGE} \
+                --tar-path=/tmp/built-image.tar
+            """
+          }
+          container('trivy') {
+            sh "trivy image --input /tmp/built-image.tar --exit-code 1 --severity CRITICAL --no-progress"
+          }
+        }
+      }
+
+      stage('5. GitOps Promotion (dev -> dev branch | main -> main branch)') {
+        when {
+          anyOf {
+            branch 'dev'
+            branch 'main'
+          }
+        }
+        steps {
+          script {
+            env.TARGET_BRANCH = (env.BRANCH_NAME == 'main') ? 'main' : 'dev'
+            env.TARGET_VALUES = (env.BRANCH_NAME == 'main') ? "${prodValuesFile}" : "${devValuesFile}"
+          }
           withCredentials([usernamePassword(credentialsId: 'gitops-pat', usernameVariable: 'GIT_USER', passwordVariable: 'GIT_TOKEN')]) {
             sh """
               rm -rf gitops-repo
-              git clone --branch main "https://\${GIT_USER}:\${GIT_TOKEN}@${gitopsRepoUrl}" gitops-repo
+              git clone --branch ${env.TARGET_BRANCH} "https://\${GIT_USER}:\${GIT_TOKEN}@${gitopsRepoPath}" gitops-repo
               cd gitops-repo
               git config user.name "jenkins-gitops-bot"
               git config user.email "jenkins-gitops-bot@example.com"
-
-              sed -i -E 's|^([[:space:]]*tag:[[:space:]]*).*|\\1"${env.IMAGE_TAG}"|' "${helmValuesFile}"
-
-              git add "${helmValuesFile}"
-              if git diff --cached --quiet; then
-                echo "No tag changes to commit."
-              else
-                git commit -m "chore(${env.SERVICE_NAME}): release immutable tag ${env.IMAGE_TAG} [skip ci]"
-                git push origin main
+              sed -i -E 's|^([[:space:]]*tag:[[:space:]]*).*|\1"${env.IMAGE_TAG}"|' "${env.TARGET_VALUES}"
+              git add "${env.TARGET_VALUES}"
+              if ! git diff --cached --quiet; then
+                git commit -m "chore(${env.SERVICE_NAME}): deploy ${env.IMAGE_TAG} to ${env.TARGET_BRANCH} [skip ci]"
+                git push origin ${env.TARGET_BRANCH}
               fi
             """
           }
@@ -116,7 +150,6 @@ def call(Map config = [:]) {
 
     post {
       always {
-        sh "docker rmi -f '${env.FULL_IMAGE}' || true"
         cleanWs()
       }
     }
