@@ -103,6 +103,7 @@ spec:
           }
           container('kaniko') {
             sh """
+              mkdir -p /kaniko/.docker && echo '{"credHelpers":{"457518777735.dkr.ecr.ap-south-1.amazonaws.com":"ecr-login"}}' > /kaniko/.docker/config.json
               /kaniko/executor \
                 --context=\$(pwd) \
                 --dockerfile=Dockerfile \
