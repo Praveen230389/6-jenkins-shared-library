@@ -41,7 +41,6 @@ spec:
     }
 
     options {
-      timestamps()
       disableConcurrentBuilds()
       buildDiscarder(logRotator(numToKeepStr: '15'))
     }
