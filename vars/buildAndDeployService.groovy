@@ -136,7 +136,7 @@ spec:
               cd gitops-repo
               git config user.name "jenkins-gitops-bot"
               git config user.email "jenkins-gitops-bot@example.com"
-              sed -i -E 's|^([[:space:]]*tag:[[:space:]]*).*|\1"${env.IMAGE_TAG}"|' "${env.TARGET_VALUES}"
+              python3 -c 'import re,sys; p=sys.argv[1]; t=sys.argv[2]; open(p,"w").write(re.sub(r"(?m)^(\s*tag:\s*).*$", r"\1\"" + t + "\"", open(p).read()))' "${env.TARGET_VALUES}" "${env.IMAGE_TAG}"
               git add "${env.TARGET_VALUES}"
               if ! git diff --cached --quiet; then
                 git commit -m "chore(${env.SERVICE_NAME}): deploy ${env.IMAGE_TAG} to ${env.TARGET_BRANCH} [skip ci]"
