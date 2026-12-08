@@ -136,7 +136,7 @@ spec:
               cd gitops-repo
               git config user.name "jenkins-gitops-bot"
               git config user.email "jenkins-gitops-bot@example.com"
-              awk -v tag="${env.IMAGE_TAG}" '/^[[:space:]]*tag:/ {sub(/:.*/, ": \"" tag "\"")} {print}' "${env.TARGET_VALUES}" > /tmp/v.yaml && mv /tmp/v.yaml "${env.TARGET_VALUES}"
+              awk '{if ($1 == "tag:") print "  tag: \"" ENVIRON["IMAGE_TAG"] "\""; else print $0}' "${env.TARGET_VALUES}" > /tmp/v.yaml && mv /tmp/v.yaml "${env.TARGET_VALUES}"
               git add "${env.TARGET_VALUES}"
               if ! git diff --cached --quiet; then
                 git commit -m "chore(${env.SERVICE_NAME}): deploy ${env.IMAGE_TAG} to ${env.TARGET_BRANCH} [skip ci]"
