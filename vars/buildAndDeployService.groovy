@@ -108,11 +108,11 @@ spec:
                 --context=\$(pwd) \
                 --dockerfile=Dockerfile \
                 --destination=${env.FULL_IMAGE} \
-                --tar-path=/tmp/built-image.tar
+                --tar-path=built-image.tar
             """
           }
           container('trivy') {
-            sh "trivy image --input /tmp/built-image.tar --exit-code 1 --severity CRITICAL --no-progress"
+            sh "trivy image --input built-image.tar --exit-code 1 --severity CRITICAL --no-progress"
           }
         }
       }
